@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline Transfer</title>
+<style>
+/* ChaiUI look, recreated by hand: dark, hairline cards, cream highlight, asymmetric buttons */
+:root{--bg:#0a0a0a;--fg:#fafafa;--muted:#a1a1a1;--cream:#ffedd5;--edge:rgba(255,247,237,.12);--fill:rgba(255,247,237,.03);--brand:#f97316}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(60rem 30rem at 50% -10rem,rgba(255,237,213,.08),transparent) var(--bg);color:var(--fg);font:16px/1.6 Manrope,system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:2rem 1rem}
+.logo{font-family:Onest,Manrope,sans-serif;font-weight:700}.logo i{color:var(--brand);font-style:normal}
+h1{font-size:2rem;line-height:1.2;margin:2rem 0 .5rem}
+h2{font:600 1.05rem Montserrat,Manrope,sans-serif;margin:0 0 .75rem}
+p{color:var(--muted);margin:0 0 1rem}
+.hl{color:var(--cream);font-family:Montserrat,Manrope,sans-serif}
+section{border:1px solid var(--edge);background:var(--fill);border-radius:12px;padding:1.25rem;margin-top:1rem}
+input{width:100%;color:var(--muted);margin-bottom:1rem}
+button,.btn,input::file-selector-button{font:600 .9rem Manrope,system-ui,sans-serif;border:1px solid var(--fg);border-radius:0 10px;padding:.55rem 1rem;background:var(--fg);color:var(--bg);text-decoration:none;cursor:pointer}
+input::file-selector-button,.btn{background:none;color:var(--fg);margin-right:.75rem}
+button:disabled{opacity:.4}
+:focus-visible{outline:2px solid var(--cream);outline-offset:3px}
+progress{width:100%;margin-top:1rem;accent-color:var(--cream)}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.6rem 0;border-top:1px solid var(--edge);overflow-wrap:anywhere}
+#qr{display:block;width:14rem;max-width:100%;background:#fff;border-radius:8px}
+</style>
+</head>
+<body>
+<main>
+  <div class="logo">Offline Transfer<i>.</i></div>
+  <h1>Move files without the internet</h1>
+  <p>Everything stays on your <span class="hl">local network</span>.</p>
+  <section id="pair" hidden><h2>Scan with your phone</h2></section>
+  <section>
+    <h2 id="sendTitle">Send to Mac</h2>
+    <input id="picker" type="file" multiple aria-label="Choose files">
+    <button id="send">Send files</button>
+    <progress id="bar" max="1" value="0" hidden></progress>
+    <p id="status" role="status"></p>
+  </section>
+  <section>
+    <h2 id="listTitle">Download from Mac</h2>
+    <ul id="files"></ul>
+    <button id="refresh">Refresh list</button>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const size = n => n < 1e6 ? (n/1e3).toFixed(1)+' KB' : n < 1e9 ? (n/1e6).toFixed(1)+' MB' : (n/1e9).toFixed(2)+' GB';
+let paired = false;
+async function load(){
+  try{
+    const res = await fetch('/api/files');
+    if(!(res.headers.get('content-type') || '').includes('application/json'))
+      throw new Error(`Not the transfer server (HTTP ${res.status}). Run server.py and open the link it prints.`);
+    const data = await res.json();
+    if(!res.ok) throw new Error(data.error);
+    if(data.host && !paired){
+      paired = true;
+      const img = new Image(); img.id = 'qr'; img.src = '/qr.svg'; img.alt = 'Pairing QR code';
+      $('pair').append(img); $('pair').hidden = false;
+      $('sendTitle').textContent = 'Share with phone';
+      $('listTitle').textContent = 'Available to the phone';
+    }
+    $('files').replaceChildren(...data.files.map(f => {
+      const li = document.createElement('li'), name = document.createElement('span'), a = document.createElement('a');
+      name.textContent = f.name + ' (' + size(f.size) + ')';
+      a.className = 'btn'; a.textContent = 'Download'; a.href = '/api/files/' + encodeURIComponent(f.name);
+      li.append(name, a); return li;
+    }));
+    if(!data.files.length){
+      const li = document.createElement('li');
+      li.textContent = 'No files yet. Add them in OfflineTransfer/Shared on the Mac.';
+      $('files').append(li);
+    }
+  }catch(e){ $('status').textContent = e.message; }
+}
+const upload = (file, label) => new Promise((ok, fail) => {
+  const x = new XMLHttpRequest();
+  x.open('PUT', '/api/upload?name=' + encodeURIComponent(file.name));
+  x.upload.onprogress = e => { $('bar').value = e.loaded / e.total; $('status').textContent = label + file.name; };
+  x.onload = () => {
+    let data;
+    try{ data = JSON.parse(x.responseText); }
+    catch{ return fail(new Error(`Not the transfer server (HTTP ${x.status}). Run server.py and open the link it prints.`)); }
+    x.status === 201 ? ok() : fail(new Error(data.error));
+  };
+  x.onerror = () => fail(new Error('Connection lost. Keep the screen on and send again.'));
+  x.send(file);
+});
+$('send').onclick = async () => {
+  const files = [...$('picker').files];
+  if(!files.length){ $('status').textContent = 'Choose a file first.'; return; }
+  $('send').disabled = true; $('bar').hidden = false;
+  try{
+    for(const [i,f] of files.entries()) await upload(f, `Sending ${i+1} of ${files.length}: `);
+    $('status').textContent = `Sent ${files.length} file(s).`;
+    $('picker').value = '';
+  }catch(e){ $('status').textContent = e.message; }
+  $('send').disabled = false; $('bar').hidden = true; load();
+};
+$('refresh').onclick = load;
+load();
+</script>
+</body>
+</html>
